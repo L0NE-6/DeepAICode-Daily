@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -37,6 +38,12 @@ DEFAULT_LANE = "4"
 THEOS_PATH = "/deepai_code/theos"
 REQUEST_TIMEOUT = 20
 USER_AGENT = "L0NE-6-deepaicode-daily/1.0"
+# 每日签到握手（桌面端 0.3.60）：/theos 响应下发 check_in {nonce(32 hex), seconds}，
+# 下一次 /theos 带 X-DeepAI-Code-Check-In: <nonce> + X-DeepAI-Code-Beacon 心跳才算完成签到。
+APP_VERSION = "0.3.60"
+CHECKIN_HEADER = "X-DeepAI-Code-Check-In"
+BEACON_HEADER = "X-DeepAI-Code-Beacon"
+PROCESS_STARTED = time.monotonic()
 
 
 class ConfigError(ValueError):
@@ -239,6 +246,50 @@ def _response_message(response: Any) -> str:
     return text[:240]
 
 
+def parse_check_in(value: Any) -> Optional[dict[str, Any]]:
+    """解析 /theos 下发的签到挑战：nonce 必须 32 位小写 hex，seconds 为正整数。"""
+    if not isinstance(value, Mapping):
+        return None
+    nonce = value.get("nonce")
+    if not isinstance(nonce, str) or len(nonce) != 32 or any(ch not in "0123456789abcdef" for ch in nonce):
+        return None
+    try:
+        seconds = int(value.get("seconds"))
+    except (TypeError, ValueError):
+        return None
+    if seconds <= 0:
+        return None
+    return {"nonce": nonce, "seconds": seconds}
+
+
+def beacon_header(active: bool = False) -> str:
+    """桌面端心跳：v=<版本>;up=<秒>;pi=<0|1>（pi=1 表示近期有推理转发）。"""
+    uptime = max(0, int(time.monotonic() - PROCESS_STARTED))
+    return "v=%s;up=%d;pi=%d" % (APP_VERSION, uptime, 1 if active else 0)
+
+
+def theos_headers(
+    account: Account,
+    *,
+    lane: str,
+    machine_fp: str,
+    instance_id: str,
+    check_in_nonce: str = "",
+) -> dict[str, str]:
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": USER_AGENT,
+        "Api-Key": account.api_key,
+        "X-DeepAI-Code-Theos": lane,
+        "X-DeepAI-Code-Instance": instance_id,
+        "X-DeepAI-Code-Machine": machine_fp,
+        BEACON_HEADER: beacon_header(False),
+    }
+    if check_in_nonce:
+        headers[CHECKIN_HEADER] = check_in_nonce
+    return headers
+
+
 def request_theos(
     session: requests.Session,
     base_url: str,
@@ -247,15 +298,15 @@ def request_theos(
     lane: str,
     machine_fp: str,
     instance_id: str,
+    check_in_nonce: str = "",
 ) -> tuple[dict[str, Any], int]:
-    headers = {
-        "Accept": "application/json",
-        "User-Agent": USER_AGENT,
-        "Api-Key": account.api_key,
-        "X-DeepAI-Code-Theos": lane,
-        "X-DeepAI-Code-Instance": instance_id,
-        "X-DeepAI-Code-Machine": machine_fp,
-    }
+    headers = theos_headers(
+        account,
+        lane=lane,
+        machine_fp=machine_fp,
+        instance_id=instance_id,
+        check_in_nonce=check_in_nonce,
+    )
     try:
         response = session.get(
             base_url + THEOS_PATH,
@@ -279,7 +330,7 @@ def request_theos(
     if status in (401, 403):
         result = (
             "INELIGIBLE"
-            if re.search(r"restarted its check-in|too many times", message, re.I)
+            if re.search(r"restarted its check-in|too many times|check_in_refused", message, re.I)
             else "AUTH_EXPIRED"
         )
         raise APIError(
@@ -357,6 +408,7 @@ def parse_allowance(payload: Mapping[str, Any]) -> dict[str, Any]:
         "balance": balance,
         "refresh_at": refresh_at,
         "lane_version": payload.get("lane_version"),
+        "check_in": parse_check_in(payload.get("check_in")),
     }
 
 
@@ -413,6 +465,8 @@ def _result(
     http_status: Optional[int] = None,
     allowance: Optional[Mapping[str, Any]] = None,
     previous_refresh_at: str = "",
+    checkin_acked: bool = False,
+    checkin_seconds: Optional[int] = None,
 ) -> dict[str, Any]:
     allowance = allowance or {}
     return {
@@ -428,6 +482,8 @@ def _result(
         "refresh_at": allowance.get("refresh_at"),
         "previous_refresh_at": previous_refresh_at or None,
         "lane_version": allowance.get("lane_version"),
+        "checkin_acked": checkin_acked,
+        "checkin_seconds": checkin_seconds,
         "claimed": result in ("CLAIMED", "GRANT_ACTIVE"),
     }
 
@@ -473,6 +529,42 @@ def check_account(
                 allowance=allowance,
             )
 
+        # 每日签到握手：/theos 下发的 check_in.nonce 必须在下一发 /theos 回传
+        # （X-DeepAI-Code-Check-In + 心跳头）才算完成签到，否则会被上游换到替身分支。
+        checkin_acked = False
+        checkin_seconds = None
+        check_in = allowance.get("check_in")
+        if check_in:
+            checkin_seconds = check_in.get("seconds")
+            try:
+                ack_payload, ack_status = request_theos(
+                    session,
+                    base_url,
+                    account,
+                    lane=lane,
+                    machine_fp=machine_fp,
+                    instance_id=instance_id,
+                    check_in_nonce=check_in["nonce"],
+                )
+                if 200 <= ack_status < 300:
+                    try:
+                        acked_allowance = parse_allowance(ack_payload)
+                        allowance = acked_allowance
+                    except APIError:
+                        pass
+                checkin_acked = True
+            except APIError as ack_error:
+                if ack_error.result == "INELIGIBLE":
+                    return _result(
+                        account,
+                        "INELIGIBLE",
+                        False,
+                        ack_error.message or "daily check-in refused",
+                        http_status=ack_error.http_status,
+                        allowance=allowance,
+                    )
+                checkin_acked = False
+
         state = load_state(state_path)
         state_id = account_state_id(account.api_key)
         previous = state["accounts"].get(state_id)
@@ -499,6 +591,8 @@ def check_account(
             "observed_at": _utc_now(),
         }
         save_state(state_path, state)
+        if checkin_acked:
+            message = message + "；签到握手已回传"
         return _result(
             account,
             result,
@@ -507,6 +601,8 @@ def check_account(
             http_status=status,
             allowance=allowance,
             previous_refresh_at=previous_refresh,
+            checkin_acked=checkin_acked,
+            checkin_seconds=checkin_seconds,
         )
     except APIError as exc:
         return _result(
