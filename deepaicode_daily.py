@@ -34,13 +34,13 @@ KEY_ENV = "DEEPAI_API_KEY"
 LANE_ENV = "DEEPAI_LANE_VERSION"
 MACHINE_ENV = "DEEPAI_MACHINE_ID"
 STATE_ENV = "DEEPAI_STATE_FILE"
-DEFAULT_LANE = "4"
+DEFAULT_LANE = "10"
 THEOS_PATH = "/deepai_code/theos"
 REQUEST_TIMEOUT = 20
 USER_AGENT = "L0NE-6-deepaicode-daily/1.0"
 # 每日签到握手（桌面端 0.3.60）：/theos 响应下发 check_in {nonce(32 hex), seconds}，
 # 下一次 /theos 带 X-DeepAI-Code-Check-In: <nonce> + X-DeepAI-Code-Beacon 心跳才算完成签到。
-APP_VERSION = "0.3.60"
+APP_VERSION = "0.3.61"
 CHECKIN_HEADER = "X-DeepAI-Code-Check-In"
 BEACON_HEADER = "X-DeepAI-Code-Beacon"
 PROCESS_STARTED = time.monotonic()
@@ -246,6 +246,29 @@ def _response_message(response: Any) -> str:
     return text[:240]
 
 
+VPN_BLOCKED_PATTERN = re.compile(
+    r"not available with a vpn|vpn[- ]?blocked|datacenter ip|not_available",
+    re.I,
+)
+
+
+def _is_vpn_blocked(response: Any) -> bool:
+    """401/403 里的出口 IP 风控：与 Key 失效不同码不同因，重新登录救不了。"""
+    raw = str(getattr(response, "text", "") or "")
+    if VPN_BLOCKED_PATTERN.search(raw):
+        return True
+    try:
+        payload = response.json()
+    except Exception:
+        return False
+    error = payload.get("error") if isinstance(payload, Mapping) else None
+    if isinstance(error, Mapping):
+        for key in ("code", "type"):
+            if str(error.get(key) or "").strip().lower() == "not_available":
+                return True
+    return False
+
+
 def parse_check_in(value: Any) -> Optional[dict[str, Any]]:
     """解析 /theos 下发的签到挑战：nonce 必须 32 位小写 hex，seconds 为正整数。"""
     if not isinstance(value, Mapping):
@@ -328,6 +351,15 @@ def request_theos(
             http_status=status,
         )
     if status in (401, 403):
+        if _is_vpn_blocked(response):
+            raise APIError(
+                "VPN_BLOCKED",
+                _redact(
+                    message or "exit IP rejected by upstream VPN policy",
+                    [account.api_key],
+                ),
+                http_status=status,
+            )
         result = (
             "INELIGIBLE"
             if re.search(r"restarted its check-in|too many times|check_in_refused", message, re.I)

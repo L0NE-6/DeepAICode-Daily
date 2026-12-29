@@ -6,7 +6,7 @@
 
 **DeepAI Code 每日 Theos 免费额度 · 多账号隔离 · /theos 触发 + refresh_at 基线回读**
 
-> 当前版本：**v1.0.0**（2026-11-24） · 独立仓库维护版 · 单文件运行 · 不重复轮询
+> 当前版本：**v1.0.1**（2026-12-29） · 默认计费车道对齐桌面端 0.3.61（lane 10） · 区分出口 IP 风控与 Key 失效
 
 [简体中文](README.md) · [English](docs/README.en.md) · [繁體中文](docs/README.zh-Hant.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md) · [Português (BR)](docs/README.pt-BR.md)
 
@@ -105,7 +105,7 @@ GET /deepai_code/theos
 | :--- | :---: | :--- |
 | `DEEPAI_API_KEY` | ✅ | DeepAI Code API Key。 |
 | `DEEPAI_API_KEYS` | 二选一 | 多账号 Key，优先于单账号变量。 |
-| `DEEPAI_LANE_VERSION` | ⬜ | 计费车道版本，默认 `4`。 |
+| `DEEPAI_LANE_VERSION` | ⬜ | 计费车道版本，默认 `10`（与桌面端 0.3.61 一致）。 |
 | `DEEPAI_MACHINE_ID` | ⬜ | 手工覆盖真实设备 UUID，仅用于无法自动识别时。 |
 | `DEEPAI_STATE_FILE` | ⬜ | 自定义本地状态文件。 |
 | `DEEPAI_BASE_URL` | ⬜ | 仅用于自建测试或接口迁移。 |
@@ -174,7 +174,7 @@ python deepaicode_daily.py --only 2
 | :--- | :---: | :--- |
 | `DEEPAI_API_KEYS` | 二选一 | 多账号 API Key。 |
 | `DEEPAI_API_KEY` | 二选一 | 单账号 API Key。 |
-| `DEEPAI_LANE_VERSION` | ⬜ | 仓库 Variable，默认 `4`。 |
+| `DEEPAI_LANE_VERSION` | ⬜ | 仓库 Variable，默认 `10`。 |
 
 内置定时为北京时间 `08:37`，UTC cron `37 0 * * *`。
 
@@ -220,6 +220,7 @@ python deepaicode_daily.py --only 1
 | `INACTIVE` | ❌ | 每日额度未启用 |
 | `INELIGIBLE` | ❌ | 当日签到重启次数超限 |
 | `AUTH_EXPIRED` | ❌ | Key 无效或返回登录页 |
+| `VPN_BLOCKED` | ❌ | 出口 IP 被上游 VPN/机房风控拒绝（Key 本身有效，换出口后重试） |
 | `LANE_UNSUPPORTED` | ❌ | 计费车道版本不受支持 |
 | `STATUS_UNRECOGNIZED` | ❌ | 响应字段缺失或无法解析 |
 | `RATE_LIMITED` | ❌ | HTTP 429 |
@@ -306,7 +307,7 @@ DeepAICode-Daily/
 
 ## 📦 版本与发布
 
-- 当前版本：`v1.0.0`（2026-11-24）；
+- 当前版本：`v1.0.1`（2026-12-29）；
 - 每次协议、脚本或行为变化单独发布版本，历史 Release 保留；
 - Release 附带完整 ZIP、单文件脚本和 `SHA256SUMS.txt`；
 - 公开包不包含 API Key、设备 UUID、状态文件和运行日志。

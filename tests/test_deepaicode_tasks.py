@@ -82,7 +82,7 @@ class DeepAICodeCheckinHandshakeTests(unittest.TestCase):
         headers = deepaicode_daily.theos_headers(
             account(), lane="4", machine_fp="fp", instance_id="inst")
         self.assertNotIn(deepaicode_daily.CHECKIN_HEADER, headers)
-        self.assertRegex(headers[deepaicode_daily.BEACON_HEADER], r"^v=0\.3\.60;up=\d+;pi=0$")
+        self.assertRegex(headers[deepaicode_daily.BEACON_HEADER], r"^v=0\.3\.61;up=\d+;pi=0$")
         headers2 = deepaicode_daily.theos_headers(
             account(), lane="4", machine_fp="fp", instance_id="inst", check_in_nonce=NONCE)
         self.assertEqual(NONCE, headers2[deepaicode_daily.CHECKIN_HEADER])
@@ -114,7 +114,7 @@ class DeepAICodeCheckinHandshakeTests(unittest.TestCase):
             self.assertEqual(NONCE, second_headers[deepaicode_daily.CHECKIN_HEADER])
             self.assertRegex(
                 second_headers[deepaicode_daily.BEACON_HEADER],
-                r"^v=0\.3\.60;up=\d+;pi=0$",
+                r"^v=0\.3\.61;up=\d+;pi=0$",
             )
 
         self.assertTrue(result["ok"])
@@ -158,6 +158,58 @@ class DeepAICodeCheckinHandshakeTests(unittest.TestCase):
                 session_factory=factory,
             )
         self.assertEqual("INELIGIBLE", result["result"])
+        self.assertFalse(result["ok"])
+
+    def test_default_lane_and_app_version_match_desktop(self):
+        # 桌面端 0.3.61 仍走计费车道 10；默认值必须与插件 / 桌面端一致
+        self.assertEqual("10", deepaicode_daily.DEFAULT_LANE)
+        self.assertEqual("0.3.61", deepaicode_daily.APP_VERSION)
+        self.assertEqual("10", deepaicode_daily.resolve_lane({}))
+        self.assertEqual("4", deepaicode_daily.resolve_lane({"DEEPAI_LANE_VERSION": "4"}))
+
+    def test_vpn_blocked_401_is_not_auth_expired(self):
+        with tempfile.TemporaryDirectory() as directory:
+            factory = SessionFactory([[
+                FakeResponse(
+                    {
+                        "error": {
+                            "message": "DeepAI is not available with a VPN. Please use a residential connection.",
+                            "type": "not_available",
+                            "code": "not_available",
+                        }
+                    },
+                    status_code=401,
+                ),
+            ]])
+            result = deepaicode_daily.check_account(
+                account(),
+                base_url="https://example.test",
+                lane="10",
+                machine_fp="machine-fp",
+                instance_id="instance-id",
+                state_path=Path(directory) / "state.json",
+                session_factory=factory,
+            )
+        self.assertEqual("VPN_BLOCKED", result["result"])
+        self.assertFalse(result["ok"])
+        self.assertEqual(401, result["http_status"])
+        self.assertIn("VPN", result["message"])
+
+    def test_plain_401_is_still_auth_expired(self):
+        with tempfile.TemporaryDirectory() as directory:
+            factory = SessionFactory([[
+                FakeResponse({"error": {"code": "auth_required", "message": "Sign in to DeepAI to use DeepAI Code."}}, status_code=401),
+            ]])
+            result = deepaicode_daily.check_account(
+                account(),
+                base_url="https://example.test",
+                lane="10",
+                machine_fp="machine-fp",
+                instance_id="instance-id",
+                state_path=Path(directory) / "state.json",
+                session_factory=factory,
+            )
+        self.assertEqual("AUTH_EXPIRED", result["result"])
         self.assertFalse(result["ok"])
 
 
